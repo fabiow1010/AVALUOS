@@ -1,0 +1,11 @@
+<header>
+    <nav>
+        <a class="marca" href="{% url 'inicio' %}">Avalúos</a>{% if user.is_authenticated %}
+<a href="{% url 'inicio' %}">Expedientes</a>{% if user.is_staff %}<a href="{% url 'admin:index' %}">Administración</a>{% endif %}
+
+        <form method="post" action="{% url 'logout' %}">
+            {% csrf_token %}<button class="salir">Salir · {{ user.username }}</button>
+        </form>
+        {% endif %}
+    </nav>
+</header>

@@ -1,0 +1,79 @@
+{% extends "base.html" %}{% block content %}<a href="{% url 'inicio' %}">← Expedientes</a>
+<div class="fila">
+    <h1>Avalúo #{{ e.pk }}</h1>{% include "components/estado.html" %}
+    {% if puede_editar %}<a class="boton" href="{% url 'editar' e.pk %}">Editar avalúo</a>{% endif %}
+</div>
+<div class="columnas">
+    <section class="panel">
+        <h2>Ficha del expediente</h2>
+        <dl>
+            <dt>Cliente</dt>
+            <dd>{{ e.cliente|default:"—" }}</dd>
+            <dt>Entidad</dt>
+            <dd>{{ e.entidad|default:"—" }}</dd>
+            <dt>Producto</dt>
+            <dd>{{ e.producto|default:"—" }}</dd>
+            <dt>Fecha de radicación</dt>
+            <dd>{{ e.created_at|default:"—" }}</dd>
+            <dt>Avaluador</dt>
+            <dd>{{ e.avaluador_asig|default:"Sin asignar" }}</dd>
+            <dt>Fecha de asignación</dt>
+            <dd>{{ e.fecha_asig_ava|default:"Pendiente" }}</dd>
+            <dt>Visita</dt>
+            <dd>{{ e.fecha_visita|default:"Pendiente" }}</dd>
+            <dt>Entrega del avaluador</dt>
+            <dd>{{ e.fecha_entrega_ava|default:"Pendiente" }}</dd>
+            <dt>Entrega de documentos</dt>
+            <dd>{{ e.fecha_entrega_doc|default:"Pendiente" }}</dd>
+            <dt>Revisión</dt>
+            <dd>{{ e.fecha_revision|default:"Pendiente" }}</dd>
+            <dt>Causal de aplazamiento</dt>
+            <dd>{{ e.causal_aplazamiento|default:"—" }}</dd>
+        </dl>
+    </section>
+    <section class="panel">
+        <h2>Observaciones</h2>
+        <p>{{ e.observacion|default:"Sin observaciones"|linebreaksbr }}</p>
+    </section>
+</div>
+{% if mostrar_ofertas %}
+<section class="panel">
+    {% include "components/tabla_ofertas.html" with ofertas=ofertas avaluo_pk=e.pk %}
+</section>
+{% endif %}
+{% if error_accion %}<p class="errorlist" role="alert">{{ error_accion }}</p>{% endif %}
+{% if puede_enviar_asignacion %}
+<section class="panel corto">
+    <h2>Enviar a asignación</h2>
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ version }}">
+        <input type="hidden" name="accion" value="enviar_asignacion">
+        <button>Enviar al revisor</button>
+    </form>
+</section>
+{% endif %}
+{% if form %}
+<section class="panel corto">
+    <h2>{% if e.estado == 'PENDIENTE ASIGNACION' %}Asignar avaluador{% elif e.estado == 'EN REVISION' %}Revisión técnica{% else %}Valoración{% endif %}</h2>
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ version }}">
+        {% include "components/campos.html" %}
+        <button>{% if e.estado == 'PENDIENTE ASIGNACION' %}Asignar y enviar a montaje{% elif e.estado == 'EN REVISION' %}Registrar decisión{% else %}Enviar a revisión{% endif %}</button>
+    </form>
+</section>
+{% endif %}
+{% if puede_marcar_entregado %}
+<section class="panel corto">
+    <h2>Envío al cliente</h2>
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ version }}">
+        <input type="hidden" name="accion" value="marcar_entregado">
+        <button>Marcar como enviado al cliente</button>
+    </form>
+</section>
+{% endif %}
+{% endblock %}
+

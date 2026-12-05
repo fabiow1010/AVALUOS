@@ -1,0 +1,37 @@
+<h3>Ofertas asociadas</h3>
+{% if ofertas %}
+<div class="tabla">
+    <table>
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Fecha de consulta</th>
+                <th>Oferta</th>
+                <th>Foto</th>
+                <th>Precio de venta</th>
+                <th>Precio negociado</th>
+                <th>Porcentaje de negociación</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for oferta in ofertas %}
+            <tr>
+                <td>#{{ oferta.pk }}</td>
+                <td>{{ oferta.fecha_consulta }}</td>
+                <td><a href="{{ oferta.link_oferta }}" target="_blank" rel="noopener noreferrer">Abrir oferta</a></td>
+                <td>
+                    {% if oferta.foto %}
+                    <a href="{% url 'foto_oferta' avaluo_pk oferta.pk %}" target="_blank" rel="noopener noreferrer">Ver foto</a>
+                    {% else %}—{% endif %}
+                </td>
+                <td>{{ oferta.precio_venta|floatformat:2 }}</td>
+                <td>{{ oferta.precio_negociado|floatformat:2 }}</td>
+                <td>{{ oferta.porcentaje_negociado|floatformat:2 }}%</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<p>Este avalúo aún no tiene ofertas.</p>
+{% endif %}

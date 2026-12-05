@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block content %}<section class="panel corto">
+    <h1>Ingresar</h1>
+    <form method="post">{% csrf_token %}
+        {% include "components/campos.html" %}<input type="hidden" name="next" value="{{ next }}"><button>Iniciar
+            sesión</button></form>
+</section>{% endblock %}

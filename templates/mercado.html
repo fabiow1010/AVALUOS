@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="fila">
+    <div>
+        <a href="{% url 'inicio' %}">← Expedientes</a>
+        <h1>Mercado de ofertas</h1>
+    </div>
+</div>
+
+{% if not tiene_avaluador %}
+<section class="panel">
+    <p>Tu usuario no está vinculado a un avaluador. Contacta al administrador.</p>
+</section>
+{% elif not items %}
+<section class="panel">
+    <p>No tienes avalúos en estado MONTAJE o CORRECCION para asociar ofertas.</p>
+</section>
+{% else %}
+<section class="panel corto">
+    <h2>Registrar oferta</h2>
+    <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        {% for field in form %}
+        <div class="campo">
+            {{ field.label_tag }}
+            {{ field }}
+            {{ field.errors }}
+        </div>
+        {% endfor %}
+        <button>Guardar oferta</button>
+    </form>
+</section>
+
+{% for item in items %}
+<section class="panel">
+    <h2>Avalúo #{{ item.avaluo.pk }}</h2>
+    <dl>
+        <dt>Cliente</dt>
+        <dd>{{ item.avaluo.cliente|default:"—" }}</dd>
+        <dt>Entidad</dt>
+        <dd>{{ item.avaluo.entidad|default:"—" }}</dd>
+        <dt>Producto</dt>
+        <dd>{{ item.avaluo.producto|default:"—" }}</dd>
+    </dl>
+    {% include "components/tabla_ofertas.html" with ofertas=item.ofertas avaluo_pk=item.avaluo.pk %}
+</section>
+{% endfor %}
+{% endif %}
+
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const precioVenta = document.getElementById("id_precio_venta");
+        const precioNegociado = document.getElementById("id_precio_negociado");
+        const porcentajeNegociado = document.getElementById("id_porcentaje_negociado");
+        if (!precioVenta || !precioNegociado || !porcentajeNegociado) {
+            return;
+        }
+
+        function actualizarPorcentaje() {
+            const venta = Number(precioVenta.value);
+            const negociado = Number(precioNegociado.value);
+            porcentajeNegociado.value = Number.isFinite(venta) && venta > 0 && Number.isFinite(negociado)
+                ? ((venta - negociado) / venta * 100).toFixed(2)
+                : "";
+        }
+
+        precioVenta.addEventListener("input", actualizarPorcentaje);
+        precioNegociado.addEventListener("input", actualizarPorcentaje);
+        actualizarPorcentaje();
+    });
+</script>
+{% endblock %}

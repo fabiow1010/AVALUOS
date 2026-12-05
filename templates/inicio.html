@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% block content %}<div class="fila">
+    <div><small>{{ grupos|join:" · "|default:"Sin perfil asignado" }}</small>
+        <h1>Expedientes</h1>
+    </div>
+    {% if radicar %}<a class="boton" href="{% url 'nuevo' %}">Radicar expediente</a>{% endif %}
+    {% if mercado %}<a class="boton" href="{% url 'mercado' %}">Mercado</a>{% endif %}
+</div>
+<section class="panel">
+    <form class="busqueda"><label for="q">Número de avalúo o nombre del cliente</label>
+        <div><input id="q" name="q" value="{{ q }}" type="search"><button>Buscar</button></div>
+    </form>
+    <div class="tabla">
+        <table>
+            <thead>
+                <tr>
+                    <th>Avalúo</th>
+                    <th>Cliente</th>
+                    <th>Avaluador</th>
+                    <th>Estado</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for e in pagina %}<tr>
+                    <td><a href="{% url 'detalle' e.pk %}">#{{ e.pk }}</a></td>
+                    <td>{{ e.cliente|default:"—" }}</td>
+                    <td>{{ e.avaluador_asig|default:"Sin asignar" }}</td>
+                    <td>{% include "components/estado.html" %}</td>
+                </tr>
+                {% empty %}<tr>
+                    <td colspan="4">No hay expedientes para esta consulta.</td>
+                </tr>{% endfor %}</tbody>
+        </table>
+    </div>
+    {% if pagina.has_other_pages %}<p>{% if pagina.has_previous %}<a
+            href="?q={{ q|urlencode }}&amp;page={{ pagina.previous_page_number }}">Anterior</a>{% endif %} {{
+        pagina.number }} / {{ pagina.paginator.num_pages }} {% if pagina.has_next %}<a
+            href="?q={{ q|urlencode }}&amp;page={{ pagina.next_page_number }}">Siguiente</a>{% endif %}</p>{% endif %}
+</section>{% endblock %}

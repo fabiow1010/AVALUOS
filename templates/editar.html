@@ -1,0 +1,121 @@
+{% extends "base.html" %}{% block content %}<a href="{% url 'detalle' e.pk %}">← Volver a la ficha</a>
+<h1>Editar avalúo #{{ e.pk }}</h1>
+<section class="panel corto">
+    <form method="post">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        {{ cliente_form.non_field_errors }}
+        <div class="campo campo-casilla">
+            <label for="{{ form.cliente_nuevo.id_for_label }}">
+                {{ form.cliente_nuevo }}
+                {{ form.cliente_nuevo.label }}
+            </label>
+            {{ form.cliente_nuevo.errors }}
+        </div>
+        <div id="cliente-existente" class="campo">
+            {{ form.cliente.label_tag }}
+            {{ form.cliente }}
+            {{ form.cliente.errors }}
+        </div>
+        <div id="cliente-nuevo" hidden>
+            {% for field in cliente_form %}
+            <div class="campo">
+                {{ field.label_tag }}
+                {{ field }}
+                {{ field.errors }}
+            </div>
+            {% endfor %}
+        </div>
+        {% for field in form %}
+        {% if field.name != "cliente_nuevo" and field.name != "cliente" %}
+        <div class="campo">
+            {{ field.label_tag }}
+            {{ field }}
+            {{ field.errors }}
+            {% if field.name == "producto" %}
+            <p id="productos-error" class="errorlist" role="alert" aria-live="polite"></p>
+            {% endif %}
+        </div>
+        {% endif %}
+        {% endfor %}
+        <button>Guardar cambios</button>
+    </form>
+</section>
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const checkbox = document.getElementById("id_cliente_nuevo");
+        const existente = document.getElementById("cliente-existente");
+        const nuevo = document.getElementById("cliente-nuevo");
+        const clienteExistente = document.getElementById("id_cliente");
+        const camposNuevo = nuevo.querySelectorAll("input, select, textarea");
+        const entidad = document.getElementById("id_entidad");
+        const producto = document.getElementById("id_producto");
+        const productosError = document.getElementById("productos-error");
+        const productosUrl = "{% url 'productos_por_entidad' %}";
+        let solicitudProductos = 0;
+
+        function actualizarCliente() {
+            existente.hidden = checkbox.checked;
+            nuevo.hidden = !checkbox.checked;
+            clienteExistente.disabled = checkbox.checked;
+            camposNuevo.forEach(function (campo) {
+                campo.disabled = !checkbox.checked;
+            });
+        }
+
+        checkbox.addEventListener("change", actualizarCliente);
+        actualizarCliente();
+
+        async function cargarProductos(preservarSeleccion) {
+            const solicitud = ++solicitudProductos;
+            const productoAnterior = preservarSeleccion ? producto.value : "";
+            productosError.textContent = "";
+            producto.disabled = true;
+            producto.replaceChildren(new Option(
+                entidad.value ? "Cargando productos..." : "Selecciona primero una entidad",
+                ""
+            ));
+
+            if (!entidad.value) {
+                return;
+            }
+
+            try {
+                const url = new URL(productosUrl, window.location.origin);
+                url.searchParams.set("entidad", entidad.value);
+                const respuesta = await fetch(url);
+                if (!respuesta.ok) {
+                    throw new Error("La solicitud de productos no fue exitosa.");
+                }
+
+                const datos = await respuesta.json();
+                if (solicitud !== solicitudProductos) {
+                    return;
+                }
+                producto.replaceChildren(new Option("Selecciona un producto", ""));
+                datos.productos.forEach(function (item) {
+                    const opcion = new Option(item.producto, item.id);
+                    opcion.selected = String(item.id) === productoAnterior;
+                    producto.add(opcion);
+                });
+                producto.disabled = false;
+                if (datos.productos.length === 0) {
+                    productosError.textContent = "No hay productos habilitados para esta entidad.";
+                }
+            } catch (error) {
+                if (solicitud !== solicitudProductos) {
+                    return;
+                }
+                producto.replaceChildren(new Option("No se pudieron cargar los productos", ""));
+                productosError.textContent = "No se pudieron cargar los productos. Intenta de nuevo.";
+                console.error(error);
+            }
+        }
+
+        entidad.addEventListener("change", function () {
+            cargarProductos(false);
+        });
+        cargarProductos(true);
+    });
+</script>
+{% endblock %}
