@@ -14,13 +14,14 @@
             </tr>
         </thead>
         <tbody>
-            {% for oferta in ofertas %}
+            {% for fila in ofertas %}
+            {% with oferta=fila.oferta %}
             <tr>
                 <td>#{{ oferta.pk }}</td>
                 <td>{{ oferta.fecha_consulta }}</td>
                 <td><a href="{{ oferta.link_oferta }}" target="_blank" rel="noopener noreferrer">Abrir oferta</a></td>
                 <td>
-                    {% if oferta.foto %}
+                    {% if fila.tiene_foto %}
                     <a href="{% url 'foto_oferta' avaluo_pk oferta.pk %}" target="_blank" rel="noopener noreferrer">Ver foto</a>
                     {% else %}—{% endif %}
                 </td>
@@ -28,6 +29,7 @@
                 <td>{{ oferta.precio_negociado|floatformat:2 }}</td>
                 <td>{{ oferta.porcentaje_negociado|floatformat:2 }}%</td>
             </tr>
+            {% endwith %}
             {% endfor %}
         </tbody>
     </table>

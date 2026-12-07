@@ -1,19 +1,20 @@
+import json
+from io import BytesIO
+
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction, IntegrityError
-from django.db.models import Q
+from django.db.models import BooleanField, Case, Q, Value, When
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.crypto import salted_hmac, constant_time_compare
 from django.views.decorators.http import require_GET, require_http_methods
 from PIL import Image, UnidentifiedImageError
-from io import BytesIO
+
 from .forms import AsignacionAvaluadorForm, ClienteForm, Dictamen, OfertaForm, Radicacion, Valoracion
 from origen.models import Avaluo, Entidad, Oferta, Producto, Relacion, rel_avaluo_oferta
-from django.utils.crypto import salted_hmac, constant_time_compare
-import json
-from .perfiles import asignado
 from .perfiles import (
     ADMIN,
     AVALUADOR,
@@ -26,9 +27,40 @@ from .perfiles import (
     RADICADO,
     RECEPCION,
     REVISOR,
+    asignado,
     roles,
     visibles,
 )
+
+
+class _EdicionConcurrente(Exception):
+    pass
+
+
+def _snapshot_expediente(expediente):
+    return {
+        "pk": expediente.pk,
+        "estado": expediente.estado,
+        "cliente_id": expediente.cliente_id,
+        "entidad_id": expediente.entidad_id,
+        "producto_id": expediente.producto_id,
+        "observacion": expediente.observacion,
+        "fecha_entrega_doc": expediente.fecha_entrega_doc,
+        "avaluador_asig_id": expediente.avaluador_asig_id,
+        "causal_aplazamiento": expediente.causal_aplazamiento,
+        "created_at": expediente.created_at,
+        "fecha_asig_ava": expediente.fecha_asig_ava,
+        "fecha_visita": expediente.fecha_visita,
+        "fecha_entrega_ava": expediente.fecha_entrega_ava,
+        "fecha_revision": expediente.fecha_revision,
+    }
+
+
+def _version_expediente(snapshot):
+    return salted_hmac(
+        "gestion.radicado.version",
+        json.dumps(snapshot, sort_keys=True, default=str),
+    ).hexdigest()
 
 
 @login_required
@@ -64,7 +96,7 @@ def productos_por_entidad(request):
     return JsonResponse({"productos": list(productos)})
 
 
-def _guardar_radicacion(form, cliente_form, crear_cliente, nuevo=False):
+def _guardar_radicacion(form, cliente_form, crear_cliente):
     form_valido = form.is_valid()
     cliente_valido = not crear_cliente or cliente_form.is_valid()
     if not form_valido or not cliente_valido:
@@ -77,17 +109,48 @@ def _guardar_radicacion(form, cliente_form, crear_cliente, nuevo=False):
                 cliente = cliente_form.save(commit=False)
                 cliente.save(using="origen")
                 expediente.cliente = cliente
-            if nuevo:
-                expediente.estado = RADICADO
-            expediente.save()
+            expediente.estado = RADICADO
+            expediente.save(using="origen")
     except IntegrityError:
-        if nuevo:
-            mensaje = "No se pudo radicar. Verifica el cliente, la entidad y el producto."
-        else:
-            mensaje = "No se pudo actualizar. Verifica los datos del cliente, la entidad y el producto."
-        form.add_error(None, mensaje)
+        form.add_error(None, "No se pudo radicar. Verifica el cliente, la entidad y el producto.")
         return None
     return expediente
+
+
+def _actualizar_radicado(form, cliente_form, crear_cliente, snapshot, revision):
+    form_valido = form.is_valid()
+    cliente_valido = not crear_cliente or cliente_form.is_valid()
+    if not form_valido or not cliente_valido:
+        return False
+
+    if not constant_time_compare(revision or "", _version_expediente(snapshot)):
+        form.add_error(None, "El avalúo cambió. Recarga la ficha antes de guardar.")
+        return False
+
+    try:
+        with transaction.atomic(using="origen"):
+            cliente = form.cleaned_data["cliente"]
+            if crear_cliente:
+                cliente = cliente_form.save(commit=False)
+                cliente.save(using="origen")
+
+            cambios = {
+                "cliente_id": cliente.pk,
+                "entidad_id": form.cleaned_data["entidad"].pk,
+                "producto_id": form.cleaned_data["producto"].pk,
+                "observacion": form.cleaned_data["observacion"],
+                "fecha_entrega_doc": form.cleaned_data["fecha_entrega_doc"],
+            }
+            actualizado = Avaluo.objects.filter(**snapshot).update(**cambios)
+            if not actualizado:
+                raise _EdicionConcurrente
+    except _EdicionConcurrente:
+        form.add_error(None, "El avalúo cambió. Recarga la ficha antes de guardar.")
+        return False
+    except IntegrityError:
+        form.add_error(None, "No se pudo actualizar. Verifica el cliente, la entidad y el producto.")
+        return False
+    return True
 
 
 @login_required
@@ -98,7 +161,11 @@ def nuevo(request):
     form = Radicacion(request.POST if request.method == "POST" else None)
     crear_cliente = request.method == "POST" and request.POST.get("cliente_nuevo") == "on"
     cliente_form = ClienteForm(request.POST if crear_cliente else None)
-    expediente = _guardar_radicacion(form, cliente_form, crear_cliente, nuevo=True)
+    expediente = (
+        _guardar_radicacion(form, cliente_form, crear_cliente)
+        if request.method == "POST"
+        else None
+    )
     if expediente is not None:
         return redirect("detalle", pk=expediente.pk)
     return render(request, "nuevo.html", {"form": form, "cliente_form": cliente_form})
@@ -113,29 +180,55 @@ def editar(request, pk):
     expediente = get_object_or_404(Avaluo, pk=pk)
     if ADMIN not in grupos and expediente.estado != RADICADO:
         raise PermissionDenied
+    snapshot = _snapshot_expediente(expediente)
     form = Radicacion(
         request.POST if request.method == "POST" else None,
         instance=expediente,
     )
     crear_cliente = request.method == "POST" and request.POST.get("cliente_nuevo") == "on"
     cliente_form = ClienteForm(request.POST if crear_cliente else None)
-    actualizado = _guardar_radicacion(form, cliente_form, crear_cliente)
-    if actualizado is not None:
-        return redirect("detalle", pk=actualizado.pk)
+    actualizado = (
+        request.method == "POST"
+        and _actualizar_radicado(
+            form,
+            cliente_form,
+            crear_cliente,
+            snapshot,
+            request.POST.get("revision", ""),
+        )
+    )
+    if actualizado:
+        return redirect("detalle", pk=pk)
     return render(request, "editar.html", {
         "e": expediente,
         "form": form,
         "cliente_form": cliente_form,
+        "revision": (
+            request.POST.get("revision", "")
+            if request.method == "POST"
+            else _version_expediente(snapshot)
+        ),
     })
 
 
 def _ofertas_por_avaluo(avaluos):
     relaciones = rel_avaluo_oferta.objects.filter(
         avaluo_id__in=avaluos
-    ).select_related("oferta_id").order_by("-oferta_id__fecha_consulta")
+    ).select_related("oferta_id").defer(
+        "oferta_id__foto"
+    ).annotate(
+        tiene_foto=Case(
+            When(oferta_id__foto__isnull=False, then=Value(True)),
+            default=Value(False),
+            output_field=BooleanField(),
+        )
+    ).order_by("-oferta_id__fecha_consulta")
     ofertas_por_avaluo = {}
     for relacion in relaciones:
-        ofertas_por_avaluo.setdefault(relacion.avaluo_id.pk, []).append(relacion.oferta_id)
+        ofertas_por_avaluo.setdefault(relacion.avaluo_id.pk, []).append({
+            "oferta": relacion.oferta_id,
+            "tiene_foto": relacion.tiene_foto,
+        })
     return ofertas_por_avaluo
 
 

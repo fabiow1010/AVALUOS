@@ -3,6 +3,7 @@
 <section class="panel corto">
     <form method="post">
         {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ revision }}">
         {{ form.non_field_errors }}
         {{ cliente_form.non_field_errors }}
         <div class="campo campo-casilla">

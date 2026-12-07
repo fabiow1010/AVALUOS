@@ -157,6 +157,9 @@ class FlujoTest(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "revision.html")
+        oferta_lista = response.context["ofertas"][0]
+        self.assertTrue(oferta_lista["tiene_foto"])
+        self.assertIn("foto", oferta_lista["oferta"].get_deferred_fields())
         self.assertContains(response, "Ofertas asociadas")
         self.assertContains(response, "https://example.com/oferta-revision")
         self.assertContains(response, "Precio de venta")
@@ -237,12 +240,14 @@ class FlujoTest(TestCase):
         )
         self.client.force_login(self.recepcion)
         url = reverse("editar", args=[expediente.pk])
-        self.assertContains(self.client.get(url), f"Editar avalúo #{expediente.pk}")
+        pagina = self.client.get(url)
+        self.assertContains(pagina, f"Editar avalúo #{expediente.pk}")
 
         datos = self.datos.copy()
         datos.update({
             "observacion": "Observación corregida",
             "fecha_entrega_doc": "2026-01-02",
+            "revision": pagina.context["revision"],
         })
         response = self.client.post(url, datos)
 
@@ -251,6 +256,55 @@ class FlujoTest(TestCase):
         self.assertEqual(expediente.observacion, "Observación corregida")
         self.assertEqual(str(expediente.fecha_entrega_doc), "2026-01-02")
         self.assertEqual(expediente.estado, "RADICADO")
+
+    def test_editar_rechaza_version_obsoleta_y_preserva_cambios_concurrentes(self):
+        expediente = Avaluo.objects.create(
+            estado="RADICADO",
+            cliente_id=self.datos["cliente"],
+            entidad_id=self.datos["entidad"],
+            producto_id=self.datos["producto"],
+            observacion="Original",
+        )
+        self.client.force_login(self.recepcion)
+        url = reverse("editar", args=[expediente.pk])
+        pagina = self.client.get(url)
+        revision = pagina.context["revision"]
+
+        Avaluo.objects.filter(pk=expediente.pk).update(observacion="Cambio de otro usuario")
+        response = self.client.post(url, {
+            **self.datos,
+            "observacion": "Edición obsoleta",
+            "revision": revision,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "El avalúo cambió")
+        expediente.refresh_from_db()
+        self.assertEqual(expediente.observacion, "Cambio de otro usuario")
+
+    def test_edicion_abierta_no_revierte_envio_a_asignacion(self):
+        expediente = Avaluo.objects.create(
+            estado="RADICADO",
+            cliente_id=self.datos["cliente"],
+            entidad_id=self.datos["entidad"],
+            producto_id=self.datos["producto"],
+        )
+        self.client.force_login(self.recepcion)
+        url = reverse("editar", args=[expediente.pk])
+        pagina = self.client.get(url)
+        datos = {
+            **self.datos,
+            "observacion": "Formulario abierto antes del envío",
+            "revision": pagina.context["revision"],
+        }
+
+        Avaluo.objects.filter(pk=expediente.pk).update(estado="PENDIENTE ASIGNACION")
+        response = self.client.post(url, datos)
+
+        self.assertEqual(response.status_code, 403)
+        expediente.refresh_from_db()
+        self.assertEqual(expediente.estado, "PENDIENTE ASIGNACION")
+        self.assertNotEqual(expediente.observacion, "Formulario abierto antes del envío")
 
     def test_recepcion_solo_puede_editar_antes_de_enviar_a_revision(self):
         radicado = Avaluo.objects.create(estado="RADICADO")
@@ -306,6 +360,11 @@ class FlujoTest(TestCase):
         relacion = rel_avaluo_oferta.objects.get()
         self.assertEqual(relacion.avaluo_id, expediente)
         self.assertEqual(relacion.oferta_id, oferta)
+        mercado = self.client.get(url)
+        self.assertContains(mercado, "Ver foto")
+        oferta_listada = mercado.context["items"][0]["ofertas"][0]
+        self.assertTrue(oferta_listada["tiene_foto"])
+        self.assertIn("foto", oferta_listada["oferta"].get_deferred_fields())
 
     def test_mercado_rechaza_archivo_que_no_es_imagen(self):
         expediente = Avaluo.objects.create(
