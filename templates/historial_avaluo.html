@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<a href="{% url 'detalle' e.pk %}">← Volver al avalúo #{{ e.pk }}</a>
+<h1>Historial del avalúo #{{ e.pk }}</h1>
+<p>Las versiones anteriores se conservan. Una restauración agrega un nuevo evento.</p>
+{% for item in elementos %}
+<section class="panel">
+    <div class="fila">
+        <div>
+            <h2>{{ item.evento.get_accion_display }}</h2>
+            <p>{{ item.evento.creado_en|date:"d/m/Y H:i" }} · {{ item.evento.usuario_nombre }}</p>
+            {% if item.evento.restauracion_de %}<p>Restauró la versión #{{ item.evento.restauracion_de }}</p>{% endif %}
+        </div>
+        {% if es_admin %}
+        <form method="post" onsubmit="return confirm('¿Restaurar el avalúo a esta versión? Se conservará todo el historial y se añadirá un evento nuevo.');">
+            {% csrf_token %}
+            <input type="hidden" name="historial_id" value="{{ item.evento.pk }}">
+            <button type="submit">Restaurar esta versión</button>
+        </form>
+        {% endif %}
+    </div>
+    {% if item.cambios %}
+    <div class="tabla">
+        <table>
+            <thead><tr><th>Campo</th><th>Antes</th><th>Después</th></tr></thead>
+            <tbody>
+                {% for cambio in item.cambios %}
+                <tr><td>{{ cambio.campo }}</td><td>{{ cambio.antes }}</td><td>{{ cambio.despues }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Esta versión no contiene cambios de campos.</p>
+    {% endif %}
+</section>
+{% empty %}
+<section class="panel"><p>Aún no hay cambios registrados para este avalúo.</p></section>
+{% endfor %}
+{% endblock %}

@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% block content %}<a href="{% url 'inicio' %}">← Expedientes</a>
 <div class="fila">
     <h1>Avalúo #{{ e.pk }}</h1>{% include "components/estado.html" %}
+    <a class="boton" href="{% url 'historial_avaluo' e.pk %}">Historial de cambios</a>
     {% if puede_editar %}<a class="boton" href="{% url 'editar' e.pk %}">Editar avalúo</a>{% endif %}
 </div>
 <div class="columnas">

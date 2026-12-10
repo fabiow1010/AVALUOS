@@ -1,8 +1,10 @@
 import json
+from datetime import date, datetime
 from io import BytesIO
 
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
+from django.contrib import messages
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction, IntegrityError
 from django.db.models import BooleanField, Case, Q, Value, When
@@ -14,7 +16,15 @@ from django.views.decorators.http import require_GET, require_http_methods
 from PIL import Image, UnidentifiedImageError
 
 from .forms import AsignacionAvaluadorForm, ClienteForm, Dictamen, OfertaForm, Radicacion, Valoracion
-from origen.models import Avaluo, Entidad, Oferta, Producto, Relacion, rel_avaluo_oferta
+from origen.models import (
+    Avaluo,
+    AvaluoHistorial,
+    Entidad,
+    Oferta,
+    Producto,
+    Relacion,
+    rel_avaluo_oferta,
+)
 from .perfiles import (
     ADMIN,
     AVALUADOR,
@@ -63,6 +73,60 @@ def _version_expediente(snapshot):
     ).hexdigest()
 
 
+def _datos_avaluo(expediente):
+    datos = {}
+    for campo in Avaluo._meta.concrete_fields:
+        if campo.primary_key:
+            continue
+        valor = getattr(expediente, campo.attname)
+        if isinstance(valor, (date, datetime)):
+            valor = valor.isoformat()
+        datos[campo.attname] = valor
+    return datos
+
+
+def _registrar_historial_avaluo(
+    expediente_id,
+    usuario,
+    accion,
+    datos_antes,
+    datos_despues,
+    restauracion_de=None,
+):
+    return AvaluoHistorial.objects.using("origen").create(
+        avaluo_id=expediente_id,
+        usuario_id=usuario.pk,
+        usuario_nombre=usuario.get_username()[:150],
+        accion=accion,
+        datos_antes=datos_antes,
+        datos_despues=datos_despues,
+        restauracion_de=restauracion_de,
+    )
+
+
+def _actualizar_avaluo_con_historial(pk, filtros, cambios, usuario, accion):
+    with transaction.atomic(using="origen"):
+        expediente = Avaluo.objects.using("origen").select_for_update().filter(pk=pk).first()
+        if expediente is None:
+            return False
+        datos_antes = _datos_avaluo(expediente)
+        actualizado = Avaluo.objects.using("origen").filter(
+            pk=pk,
+            **filtros,
+        ).update(**cambios)
+        if not actualizado:
+            return False
+        expediente.refresh_from_db(using="origen")
+        _registrar_historial_avaluo(
+            pk,
+            usuario,
+            accion,
+            datos_antes,
+            _datos_avaluo(expediente),
+        )
+    return True
+
+
 @login_required
 def inicio(request):
     grupos = roles(request.user)
@@ -96,7 +160,7 @@ def productos_por_entidad(request):
     return JsonResponse({"productos": list(productos)})
 
 
-def _guardar_radicacion(form, cliente_form, crear_cliente):
+def _guardar_radicacion(form, cliente_form, crear_cliente, usuario):
     form_valido = form.is_valid()
     cliente_valido = not crear_cliente or cliente_form.is_valid()
     if not form_valido or not cliente_valido:
@@ -111,13 +175,20 @@ def _guardar_radicacion(form, cliente_form, crear_cliente):
                 expediente.cliente = cliente
             expediente.estado = RADICADO
             expediente.save(using="origen")
+            _registrar_historial_avaluo(
+                expediente.pk,
+                usuario,
+                "RADICACION",
+                None,
+                _datos_avaluo(expediente),
+            )
     except IntegrityError:
         form.add_error(None, "No se pudo radicar. Verifica el cliente, la entidad y el producto.")
         return None
     return expediente
 
 
-def _actualizar_radicado(form, cliente_form, crear_cliente, snapshot, revision):
+def _actualizar_radicado(form, cliente_form, crear_cliente, snapshot, revision, usuario):
     form_valido = form.is_valid()
     cliente_valido = not crear_cliente or cliente_form.is_valid()
     if not form_valido or not cliente_valido:
@@ -129,6 +200,8 @@ def _actualizar_radicado(form, cliente_form, crear_cliente, snapshot, revision):
 
     try:
         with transaction.atomic(using="origen"):
+            expediente = Avaluo.objects.using("origen").get(pk=snapshot["pk"])
+            datos_antes = _datos_avaluo(expediente)
             cliente = form.cleaned_data["cliente"]
             if crear_cliente:
                 cliente = cliente_form.save(commit=False)
@@ -141,9 +214,17 @@ def _actualizar_radicado(form, cliente_form, crear_cliente, snapshot, revision):
                 "observacion": form.cleaned_data["observacion"],
                 "fecha_entrega_doc": form.cleaned_data["fecha_entrega_doc"],
             }
-            actualizado = Avaluo.objects.filter(**snapshot).update(**cambios)
+            actualizado = Avaluo.objects.using("origen").filter(**snapshot).update(**cambios)
             if not actualizado:
                 raise _EdicionConcurrente
+            expediente.refresh_from_db(using="origen")
+            _registrar_historial_avaluo(
+                expediente.pk,
+                usuario,
+                "EDICION_RADICACION",
+                datos_antes,
+                _datos_avaluo(expediente),
+            )
     except _EdicionConcurrente:
         form.add_error(None, "El avalúo cambió. Recarga la ficha antes de guardar.")
         return False
@@ -162,7 +243,7 @@ def nuevo(request):
     crear_cliente = request.method == "POST" and request.POST.get("cliente_nuevo") == "on"
     cliente_form = ClienteForm(request.POST if crear_cliente else None)
     expediente = (
-        _guardar_radicacion(form, cliente_form, crear_cliente)
+        _guardar_radicacion(form, cliente_form, crear_cliente, request.user)
         if request.method == "POST"
         else None
     )
@@ -195,6 +276,7 @@ def editar(request, pk):
             crear_cliente,
             snapshot,
             request.POST.get("revision", ""),
+            request.user,
         )
     )
     if actualizado:
@@ -368,12 +450,17 @@ def detalle(request, pk):
             else:
                 nota = f"{timezone.localdate()} · {request.user} · {detalle_accion}"
                 observacion = "\n".join(filter(None, [expediente.observacion, nota]))
-                actualizado = Avaluo.objects.filter(
-                    pk=pk,
-                    estado=estado_origen,
-                    observacion=expediente.observacion,
-                    avaluador_asig_id=expediente.avaluador_asig_id,
-                ).update(estado=estado_destino, observacion=observacion)
+                actualizado = _actualizar_avaluo_con_historial(
+                    pk,
+                    {
+                        "estado": estado_origen,
+                        "observacion": expediente.observacion,
+                        "avaluador_asig_id": expediente.avaluador_asig_id,
+                    },
+                    {"estado": estado_destino, "observacion": observacion},
+                    request.user,
+                    "ENVIO_ASIGNACION" if accion == "enviar_asignacion" else "ENTREGA_CLIENTE",
+                )
                 if actualizado:
                     return redirect("detalle", pk=pk)
                 error_accion = "Otro usuario modificó el registro. Recarga la ficha."
@@ -402,9 +489,24 @@ def detalle(request, pk):
                 nota = f"{hoy} · {request.user} · {estado}: {valores['nota']}"
                 cambios = {"estado": estado, "fecha_revision": hoy}
             cambios["observacion"] = "\n".join(filter(None, [expediente.observacion, nota]))
-            actualizado = Avaluo.objects.filter(pk=pk, estado=expediente.estado,
-                avaluador_asig_id=expediente.avaluador_asig_id, fecha_visita=expediente.fecha_visita,
-                observacion=expediente.observacion).update(**cambios)
+            if isinstance(form, AsignacionAvaluadorForm):
+                accion_historial = "ASIGNACION_AVALUADOR"
+            elif isinstance(form, Valoracion):
+                accion_historial = "ENVIO_REVISION"
+            else:
+                accion_historial = "DICTAMEN_REVISOR"
+            actualizado = _actualizar_avaluo_con_historial(
+                pk,
+                {
+                    "estado": expediente.estado,
+                    "avaluador_asig_id": expediente.avaluador_asig_id,
+                    "fecha_visita": expediente.fecha_visita,
+                    "observacion": expediente.observacion,
+                },
+                cambios,
+                request.user,
+                accion_historial,
+            )
             if actualizado:
                 if isinstance(form, (AsignacionAvaluadorForm, Dictamen)):
                     return redirect("inicio")
@@ -433,5 +535,116 @@ def detalle(request, pk):
             and expediente.estado == PENDIENTE_ENVIO_CLIENTE
         ),
         "error_accion": error_accion,
+    })
+
+
+def _valor_historial(campo, valor):
+    if valor is None:
+        return "—"
+    if campo.is_relation and campo.many_to_one:
+        relacionado = campo.remote_field.model.objects.using("origen").filter(pk=valor).first()
+        return str(relacionado) if relacionado is not None else f"ID {valor}"
+    return str(valor)
+
+
+def _cambios_historial(evento):
+    anterior = evento.datos_antes or {}
+    posterior = evento.datos_despues
+    etiquetas = {
+        "cliente_id": "Cliente",
+        "entidad_id": "Entidad",
+        "producto_id": "Producto",
+        "avaluador_asig_id": "Avaluador asignado",
+        "causal_aplazamiento": "Causal de aplazamiento",
+        "created_at": "Fecha de radicación",
+        "estado": "Estado",
+        "observacion": "Observación",
+        "fecha_asig_ava": "Fecha de asignación",
+        "fecha_visita": "Fecha de visita",
+        "fecha_entrega_ava": "Fecha de entrega del avaluador",
+        "fecha_entrega_doc": "Fecha de entrega de documentos",
+        "fecha_revision": "Fecha de revisión",
+    }
+    cambios = []
+    for campo in Avaluo._meta.concrete_fields:
+        clave = campo.attname
+        if campo.primary_key or anterior.get(clave) == posterior.get(clave):
+            continue
+        cambios.append({
+            "campo": etiquetas.get(clave, campo.verbose_name),
+            "antes": _valor_historial(campo, anterior.get(clave)),
+            "despues": _valor_historial(campo, posterior.get(clave)),
+        })
+    return cambios
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def historial_avaluo(request, pk):
+    grupos = roles(request.user)
+    expediente = get_object_or_404(visibles(request.user, grupos), pk=pk)
+    eventos = AvaluoHistorial.objects.using("origen").filter(
+        avaluo_id=expediente.pk,
+    ).order_by("-creado_en", "-pk")
+
+    if request.method == "POST":
+        if ADMIN not in grupos:
+            raise PermissionDenied
+        evento = get_object_or_404(
+            eventos,
+            pk=request.POST.get("historial_id"),
+        )
+        objetivo = evento.datos_despues
+        campos_restaurables = [
+            campo for campo in Avaluo._meta.concrete_fields
+            if not campo.primary_key and campo.attname != "created_at"
+        ]
+        if not isinstance(objetivo, dict) or any(
+            campo.attname not in objetivo for campo in campos_restaurables
+        ):
+            return HttpResponseBadRequest("La versión seleccionada no contiene todos los campos restaurables.")
+
+        try:
+            with transaction.atomic(using="origen"):
+                actual = Avaluo.objects.using("origen").select_for_update().get(pk=pk)
+                datos_antes = _datos_avaluo(actual)
+                cambios = {}
+                for campo in campos_restaurables:
+                    valor = objetivo[campo.attname]
+                    if valor is not None:
+                        campo_valor = (
+                            campo.target_field.to_python(valor)
+                            if campo.is_relation and campo.many_to_one
+                            else campo.to_python(valor)
+                        )
+                    else:
+                        campo_valor = None
+                    cambios[campo.attname] = campo_valor
+                Avaluo.objects.using("origen").filter(pk=pk).update(**cambios)
+                actual.refresh_from_db(using="origen")
+                _registrar_historial_avaluo(
+                    pk,
+                    request.user,
+                    "RESTAURACION",
+                    datos_antes,
+                    _datos_avaluo(actual),
+                    restauracion_de=evento.pk,
+                )
+        except (TypeError, ValueError, ValidationError) as error:
+            return HttpResponseBadRequest(f"No se pudo restaurar la versión: {error}")
+        messages.success(
+            request,
+            f"Se restauró el avalúo a la versión registrada el {evento.creado_en:%d/%m/%Y %H:%M}.",
+        )
+        return redirect("historial_avaluo", pk=pk)
+
+    elementos = [
+        {"evento": evento, "cambios": _cambios_historial(evento)}
+        for evento in eventos
+    ]
+    return render(request, "historial_avaluo.html", {
+        "e": expediente,
+        "elementos": elementos,
+        "es_admin": ADMIN in grupos,
     })
 

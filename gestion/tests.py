@@ -10,6 +10,7 @@ from PIL import Image
 from origen.models import (
     Avaluador,
     Avaluo,
+    AvaluoHistorial,
     Cliente,
     Entidad,
     Oferta,
@@ -131,6 +132,24 @@ class FlujoTest(TestCase):
         objeto.refresh_from_db()
         self.assertEqual(objeto.estado, "ENTREGADO")
         self.assertIn("Aprobado", objeto.observacion)
+        historial = list(
+            AvaluoHistorial.objects.filter(avaluo_id=objeto.pk).order_by("pk")
+        )
+        self.assertEqual(
+            [evento.accion for evento in historial],
+            [
+                "RADICACION",
+                "ENVIO_ASIGNACION",
+                "ASIGNACION_AVALUADOR",
+                "ENVIO_REVISION",
+                "DICTAMEN_REVISOR",
+                "ENVIO_REVISION",
+                "DICTAMEN_REVISOR",
+                "ENTREGA_CLIENTE",
+            ],
+        )
+        self.assertEqual(historial[0].usuario_id, self.recepcion.pk)
+        self.assertEqual(historial[-1].usuario_id, self.recepcion.pk)
 
     def test_revisor_ve_ofertas_asociadas_en_la_ficha(self):
         expediente = Avaluo.objects.create(
@@ -256,6 +275,65 @@ class FlujoTest(TestCase):
         self.assertEqual(expediente.observacion, "Observación corregida")
         self.assertEqual(str(expediente.fecha_entrega_doc), "2026-01-02")
         self.assertEqual(expediente.estado, "RADICADO")
+
+    def test_historial_registra_usuario_y_admin_puede_restaurar_sin_borrar_eventos(self):
+        self.client.force_login(self.recepcion)
+        self.client.post(reverse("nuevo"), self.datos)
+        expediente = Avaluo.objects.get()
+        evento_creacion = AvaluoHistorial.objects.get(
+            avaluo_id=expediente.pk,
+            accion="RADICACION",
+        )
+        self.assertEqual(evento_creacion.usuario_id, self.recepcion.pk)
+
+        url_edicion = reverse("editar", args=[expediente.pk])
+        pagina_edicion = self.client.get(url_edicion)
+        self.client.post(url_edicion, {
+            **self.datos,
+            "observacion": "Cambio que se restaurará",
+            "fecha_entrega_doc": "2026-03-04",
+            "revision": pagina_edicion.context["revision"],
+        })
+        evento_edicion = AvaluoHistorial.objects.get(
+            avaluo_id=expediente.pk,
+            accion="EDICION_RADICACION",
+        )
+        self.assertEqual(
+            evento_edicion.datos_antes["observacion"],
+            evento_creacion.datos_despues["observacion"],
+        )
+        self.assertEqual(evento_edicion.datos_despues["observacion"], "Cambio que se restaurará")
+        self.assertEqual(evento_edicion.datos_despues["fecha_entrega_doc"], "2026-03-04")
+
+        url_historial = reverse("historial_avaluo", args=[expediente.pk])
+        self.assertContains(self.client.get(url_historial), "Cambio que se restaurará")
+        respuesta_no_autorizada = self.client.post(
+            url_historial,
+            {"historial_id": evento_creacion.pk},
+        )
+        self.assertEqual(respuesta_no_autorizada.status_code, 403)
+        self.assertEqual(AvaluoHistorial.objects.filter(avaluo_id=expediente.pk).count(), 2)
+
+        self.client.force_login(self.admin)
+        respuesta = self.client.post(
+            url_historial,
+            {"historial_id": evento_creacion.pk},
+        )
+        self.assertRedirects(respuesta, url_historial)
+        expediente.refresh_from_db()
+        self.assertEqual(expediente.estado, "RADICADO")
+        self.assertEqual(
+            expediente.observacion,
+            evento_creacion.datos_despues["observacion"],
+        )
+        self.assertIsNone(expediente.fecha_entrega_doc)
+        self.assertEqual(AvaluoHistorial.objects.filter(avaluo_id=expediente.pk).count(), 3)
+        evento_restauracion = AvaluoHistorial.objects.filter(
+            avaluo_id=expediente.pk,
+            accion="RESTAURACION",
+        ).get()
+        self.assertEqual(evento_restauracion.usuario_id, self.admin.pk)
+        self.assertEqual(evento_restauracion.restauracion_de, evento_creacion.pk)
 
     def test_editar_rechaza_version_obsoleta_y_preserva_cambios_concurrentes(self):
         expediente = Avaluo.objects.create(

@@ -3,6 +3,7 @@ from django.db import connections, transaction
 from origen.models import (
     Avaluador,
     Avaluo,
+    AvaluoHistorial,
     Cliente,
     Entidad,
     Oferta,
@@ -28,6 +29,7 @@ class Command(BaseCommand):
                 Producto,
                 Relacion,
                 Avaluo,
+                AvaluoHistorial,
                 Oferta,
                 rel_avaluo_oferta,
             ):

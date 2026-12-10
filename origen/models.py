@@ -121,6 +121,40 @@ class Avaluo(models.Model):
         return f"Avalúo {self.pk}"
 
 
+class AvaluoHistorial(models.Model):
+    ACCIONES = [
+        ("RADICACION", "Radicación"),
+        ("EDICION_RADICACION", "Edición de radicación"),
+        ("ENVIO_ASIGNACION", "Envío a asignación"),
+        ("ASIGNACION_AVALUADOR", "Asignación de avaluador"),
+        ("ENVIO_REVISION", "Envío a revisión"),
+        ("DICTAMEN_REVISOR", "Decisión del revisor"),
+        ("ENTREGA_CLIENTE", "Envío al cliente"),
+        ("RESTAURACION", "Restauración de versión"),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    avaluo_id = models.BigIntegerField()
+    usuario_id = models.BigIntegerField(null=True, blank=True)
+    usuario_nombre = models.CharField(max_length=150)
+    accion = models.CharField(max_length=32, choices=ACCIONES)
+    creado_en = models.DateTimeField(default=now)
+    datos_antes = models.JSONField(null=True, blank=True)
+    datos_despues = models.JSONField()
+    restauracion_de = models.BigIntegerField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = "avaluo_historial"
+        ordering = ["-creado_en", "-pk"]
+        indexes = [
+            models.Index(
+                fields=["avaluo_id", "-creado_en", "-id"],
+                name="avaluo_hist_idx",
+            ),
+        ]
+
+
 class Oferta(models.Model):
     id = models.BigAutoField(primary_key=True)
     fecha_consulta = models.DateField(auto_now_add=True)

@@ -9,7 +9,10 @@
     <link rel="stylesheet" href="{% static 'app.css' %}">
 </head>
 
-<body>{% include "components/nav.html" %}<main>{% block content %}{% endblock %}</main>
+<body>{% include "components/nav.html" %}<main>
+    {% if messages %}<section aria-live="polite">{% for message in messages %}<p class="{{ message.tags }}">{{ message }}</p>{% endfor %}</section>{% endif %}
+    {% block content %}{% endblock %}
+</main>
 </body>
 
 </html>
